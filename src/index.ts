@@ -5,7 +5,8 @@ import { z } from "zod";
 import * as fs from 'node:fs';
 import dotenv from 'dotenv';
 import { 
-  format, 
+  format,
+  parse, 
   startOfToday, 
   endOfToday, 
   startOfTomorrow, 
@@ -33,6 +34,7 @@ try {
 
 // Define the structure of a Person record from the FileMaker OData API
 interface Person {
+  "Client ID": number;
   "First Name": string;
   "Last Name": string;
   "Email 1": string;
@@ -47,6 +49,9 @@ interface NextAction {
     "Action Date": string; // The raw date string from FileMaker
     "What To Do": string;
 }
+
+// NEW: Interface for the response when creating a new client
+interface CreatedPersonResponse extends Person {}
 
 // Define the generic structure for an OData API response
 interface ODataResponse<T> {
@@ -103,6 +108,35 @@ function getDateRange(timeReference: string): { startDate: string; endDate: stri
       };
     default:
       return null;
+  }
+}
+
+// NEW: Helper to format time strings for FileMaker OData POST requests
+/**
+ * Parses a user-friendly time and formats it for the FileMaker API.
+ * @param timeString A string like "5:00 PM", "17:00", or "5pm"
+ * @returns A string in HH:mm:ss format, or null if invalid.
+ */
+function formatTimeForFileMaker(timeString: string): string | null {
+  try {
+    // Attempt to parse various common time formats
+    const formats = ['h:mm a', 'h a', 'HH:mm', 'HHmm'];
+    let parsedDate: Date | null = null;
+    for (const fmt of formats) {
+      const dt = parse(timeString, fmt, new Date());
+      if (!isNaN(dt.getTime())) {
+        parsedDate = dt;
+        break;
+      }
+    }
+
+    if (!parsedDate) {
+      throw new Error('Invalid time format');
+    }
+    return format(parsedDate, 'HH:mm:ss');
+  } catch (error) {
+    console.error(`Could not parse time: ${timeString}`, error);
+    return null;
   }
 }
 
@@ -419,6 +453,285 @@ server.registerPrompt(
           role: "user",
           content: schemaResource
         }
+      ]
+    };
+  }
+);
+
+// NEW: Tool to find an exact client match for creating appointments.
+server.registerTool(
+  "find_exact_client",
+  {
+    title: "Find Exact Client",
+    description: "Finds a single client based on an exact, case-insensitive match of (First Name + Last Name + Phone) OR (First Name + Last Name + Email).",
+    inputSchema: {
+      "First Name": z.string().describe("The client's first name."),
+      "Last Name": z.string().describe("The client's last name."),
+      "Email 1": z.string().optional().describe("The client's email address."),
+      "Phone 1": z.string().optional().describe("The client's phone number."),
+    },
+  },
+  async (args) => {
+    // Omit fields that are not provided from args
+    const providedArgs = Object.fromEntries(Object.entries(args).filter(([_, v]) => v != null));
+
+    const { FM_HOST, FM_DATABASE, FM_USERNAME, FM_PASSWORD } = process.env;
+    if (!FM_HOST || !FM_DATABASE || !FM_USERNAME || !FM_PASSWORD) {
+        return { isError: true, content: [{ type: "text", text: "Server configuration error" }] };
+    }
+    
+    if (!providedArgs["Email 1"] && !providedArgs["Phone 1"]) {
+        return { isError: true, content: [{ type: "text", text: "Error: You must provide either an email or a phone number to find an exact match." }] };
+    }
+    
+    try {
+        const nameFilter = `tolower("First Name") eq tolower('${providedArgs["First Name"]?.replace(/'/g, "''")}') and tolower("Last Name") eq tolower('${providedArgs["Last Name"]?.replace(/'/g, "''")}')`;
+        
+        let contactFilter = '';
+        if (providedArgs["Email 1"]) {
+            contactFilter = `tolower("Email 1") eq tolower('${providedArgs["Email 1"]?.replace(/'/g, "''")}')`;
+        } else if (providedArgs["Phone 1"]) {
+            contactFilter = `tolower("Phone 1") eq tolower('${providedArgs["Phone 1"]?.replace(/'/g, "''")}')`;
+        }
+        
+        const filterQuery = `(${nameFilter}) and (${contactFilter})`;
+        const selectQuery = `"Client ID"`;
+        
+        const encodedFilter = filterQuery.replace(/ /g, '%20');
+        const encodedSelect = selectQuery.replace(/ /g, '%20');
+        
+        const queryString = `$filter=${encodedFilter}&$select=${encodedSelect}&$top=1`;
+        const apiUrl = new URL(`https://${FM_HOST}`);
+        apiUrl.pathname = `/fmi/odata/v4/${FM_DATABASE}/People`;
+        apiUrl.search = queryString;
+        
+        const encodedCredentials = Buffer.from(`${FM_USERNAME}:${FM_PASSWORD}`).toString('base64');
+        const response = await fetch(apiUrl, {
+            method: 'GET',
+            headers: { 'Authorization': `Basic ${encodedCredentials}`, 'Content-Type': 'application/json' },
+        });
+
+        if (!response.ok) throw new Error(`API request failed with status ${response.status}`);
+
+        const data = (await response.json()) as ODataResponse<Person>;
+
+        if (data.value.length > 0) {
+            const clientId = data.value[0]["Client ID"];
+            return { content: [{ type: "text", text: `Found existing client. ClientID: ${clientId}` }] };
+        } else {
+            return { content: [{ type: "text", text: "No exact match found for this client." }] };
+        }
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : "An unknown error occurred.";
+      return { isError: true, content: [{ type: "text", text: `Error finding client: ${errorMessage}` }] };
+    }
+  }
+);
+
+// NEW: Tool to create a new client record.
+server.registerTool(
+  "create_client",
+  {
+    title: "Create Client",
+    description: "Creates a new client record in the People table.",
+    inputSchema: {
+      "First Name": z.string(),
+      "Last Name": z.string(),
+      "Email 1": z.string().optional(),
+      "Phone 1": z.string().optional(),
+    },
+  },
+  async (args) => {
+    // Omit fields that are not provided from args
+    const providedArgs = Object.fromEntries(Object.entries(args).filter(([_, v]) => v != null));
+
+    const { FM_HOST, FM_DATABASE, FM_USERNAME, FM_PASSWORD } = process.env;
+    if (!FM_HOST || !FM_DATABASE || !FM_USERNAME || !FM_PASSWORD) {
+        return { isError: true, content: [{ type: "text", text: "Server configuration error" }] };
+    }
+    
+    try {
+        const apiUrl = `https://${FM_HOST}/fmi/odata/v4/${FM_DATABASE}/People`;
+        const body = {
+            ...providedArgs,
+            "Client Status": "Came for Appt", // Explicitly set status, overriding default
+        };
+        
+        const encodedCredentials = Buffer.from(`${FM_USERNAME}:${FM_PASSWORD}`).toString('base64');
+        const response = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Authorization': `Basic ${encodedCredentials}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+
+        if (!response.ok) {
+          const errorText = await response.text();
+          throw new Error(`API request failed with status ${response.status}: ${errorText}`);
+        }
+
+        const newRecord = (await response.json()) as CreatedPersonResponse;
+        const newClientId = newRecord["Client ID"];
+
+        if (!newClientId) {
+          throw new Error("API did not return a Client ID for the new record.");
+        }
+
+        return { content: [{ type: "text", text: `Successfully created new client. New ClientID: ${newClientId}` }] };
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : "An unknown error occurred.";
+      return { isError: true, content: [{ type: "text", text: `Error creating client: ${errorMessage}` }] };
+    }
+  }
+);
+
+// NEW: Tool to create a new event record.
+server.registerTool(
+  "create_event",
+  {
+    title: "Create Event",
+    description: "Creates a new event record in the CaterEvents table.",
+    inputSchema: {
+      "Client ID": z.number(),
+      "Date of Event": z.string().describe("Format: YYYY-MM-DD"),
+      "Start Time": z.string().describe("Format: h:mm a (e.g., 5:00 PM)"),
+      "End Time": z.string().describe("Format: h:mm a (e.g., 6:00 PM)"),
+      "Rate 1 Number of Guests": z.number().optional(),
+    },
+  },
+  async (args) => {
+    // Omit fields that are not provided from args
+    const providedArgs = Object.fromEntries(Object.entries(args).filter(([_, v]) => v != null));
+    
+    const { FM_HOST, FM_DATABASE, FM_USERNAME, FM_PASSWORD } = process.env;
+    if (!FM_HOST || !FM_DATABASE || !FM_USERNAME || !FM_PASSWORD) {
+        return { isError: true, content: [{ type: "text", text: "Server configuration error" }] };
+    }
+    
+    try {
+        const startTime = formatTimeForFileMaker(providedArgs["Start Time"] as string);
+        const endTime = formatTimeForFileMaker(providedArgs["End Time"] as string);
+
+        if (!startTime || !endTime) {
+            throw new Error("Invalid Start Time or End Time format.");
+        }
+
+        const apiUrl = `https://${FM_HOST}/fmi/odata/v4/${FM_DATABASE}/CaterEvents`;
+        const body = {
+            ...providedArgs,
+            "Start Time": startTime,
+            "End Time": endTime,
+        };
+
+        const encodedCredentials = Buffer.from(`${FM_USERNAME}:${FM_PASSWORD}`).toString('base64');
+        const response = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Authorization': `Basic ${encodedCredentials}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+
+        if (!response.ok) {
+          const errorText = await response.text();
+          throw new Error(`API request failed with status ${response.status}: ${errorText}`);
+        }
+        
+        return { content: [{ type: "text", text: `Successfully created new event for ClientID ${providedArgs["Client ID"]}.` }] };
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : "An unknown error occurred.";
+      return { isError: true, content: [{ type: "text", text: `Error creating event: ${errorMessage}` }] };
+    }
+  }
+);
+
+// NEW: Tool to create a new appointment record.
+server.registerTool(
+  "create_appointment",
+  {
+    title: "Create Appointment",
+    description: "Creates a new appointment record in the NextAction table.",
+    inputSchema: {
+      "Client ID": z.number(),
+      "Date of Event": z.string().describe("Format: YYYY-MM-DD"),
+      "Start Time": z.string().describe("Format: h:mm a (e.g., 5:00 PM)"),
+    },
+  },
+  async (args) => {
+    const { FM_HOST, FM_DATABASE, FM_USERNAME, FM_PASSWORD } = process.env;
+    if (!FM_HOST || !FM_DATABASE || !FM_USERNAME || !FM_PASSWORD) {
+        return { isError: true, content: [{ type: "text", text: "Server configuration error" }] };
+    }
+    
+    try {
+        const startTime = formatTimeForFileMaker(args["Start Time"]);
+        if (!startTime) {
+            throw new Error("Invalid Start Time format.");
+        }
+
+        const apiUrl = `https://${FM_HOST}/fmi/odata/v4/${FM_DATABASE}/NextAction`;
+        const body = {
+            "LinkPeopleID": args["Client ID"],
+            "Action Date": args["Date of Event"],
+            "Start Time": startTime,
+            "What To Do": "Appointment",
+            "Available": "Booked",
+            "SubType": "**EVENT**",
+        };
+
+        const encodedCredentials = Buffer.from(`${FM_USERNAME}:${FM_PASSWORD}`).toString('base64');
+        const response = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Authorization': `Basic ${encodedCredentials}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+        
+        if (!response.ok) {
+          const errorText = await response.text();
+          throw new Error(`API request failed with status ${response.status}: ${errorText}`);
+        }
+        
+        return { content: [{ type: "text", text: "Successfully created the final appointment record." }] };
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : "An unknown error occurred.";
+      return { isError: true, content: [{ type: "text", text: `Error creating appointment: ${errorMessage}` }] };
+    }
+  }
+);
+
+// NEW: Orchestrator prompt for the full appointment booking workflow.
+server.registerPrompt(
+  "schedule_full_appointment",
+  {
+    title: "Schedule a Full Appointment",
+    description: "Gathers all necessary information to create a client, event, and appointment.",
+    argsSchema: {
+      "First Name": z.string(),
+      "Last Name": z.string(),
+      "Email 1": z.string().optional(),
+      "Phone 1": z.string().optional(),
+      "Date of Event": z.string().describe("The date of the event in YYYY-MM-DD format."),
+      "Start Time": z.string().describe("The start time, e.g., '5:00 PM'"),
+      "End Time": z.string().describe("The end time, e.g., '6:30 PM'"),
+      "Rate 1 Number of Guests": z.string().optional(),
+    },
+  },
+  (args) => {
+    const clientName = `${args["First Name"]} ${args["Last Name"]}`;
+    return {
+      messages: [
+        {
+          role: "assistant",
+          content: {
+            type: "text",
+            text: `Understood. I will now book the appointment for ${clientName}.
+            
+            My plan is as follows:
+            1. Search for an existing client named ${clientName} with the provided contact details.
+            2. If no exact match is found, create a new client record.
+            3. Use the Client ID to create the event for ${args["Date of Event"]}.
+            4. Create the final appointment record in the schedule.
+            
+            I will now begin executing this plan by calling the necessary tools.`
+          }
+        },
       ]
     };
   }
