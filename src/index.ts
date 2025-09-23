@@ -1,22 +1,23 @@
+// Section: Imports - External libraries and modules needed for the MCP server
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { EmbeddedResource } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import * as fs from 'node:fs';
 import dotenv from 'dotenv';
-import { 
+import {
   format,
-  parse, 
-  startOfToday, 
-  endOfToday, 
-  startOfTomorrow, 
-  endOfTomorrow, 
-  startOfWeek, 
-  endOfWeek, 
-  addDays 
+  parse,
+  startOfToday,
+  endOfToday,
+  startOfTomorrow,
+  endOfTomorrow,
+  startOfWeek,
+  endOfWeek,
+  addDays
 } from "date-fns";
 
-// Attempt to load environment variables from a .env file
+// Section: Environment Setup - Load configuration from .env file
 try {
   if (fs.existsSync('.env')) {
     const envFileContent = fs.readFileSync('.env');
@@ -32,7 +33,7 @@ try {
   console.error('Failed to load or parse .env file:', e);
 }
 
-// Define the structure of a Person record from the FileMaker OData API
+// Section: Type Definitions - Interfaces for FileMaker data structures
 interface Person {
   "Client ID": number;
   "First Name": string;
@@ -42,48 +43,24 @@ interface Person {
   "Client Status": string;
 }
 
-// Interface representing a scheduled action from the "NextAction" table
 interface NextAction {
     "Who's Action": string;
     "Action Description": string;
-    "Action Date": string; // The raw date string from FileMaker
+    "Action Date": string;
     "What To Do": string;
 }
 
-// NEW: Interface for the response when creating a new client
 interface CreatedPersonResponse extends Person {}
 
-// Define the generic structure for an OData API response
 interface ODataResponse<T> {
   value: T[];
 }
 
-// Create the MCP server instance with basic configuration
-const server = new McpServer({
-  name: "filemaker-cater-events-server",
-  version: "0.1.0",
-  // Declare the server's capabilities (tools, resources, prompts)
-  capabilities: {
-    tools: {},
-    resources: {},
-    prompts: {},
-  },
-});
-
-// Helper function to translate human-readable time references into date ranges
-/**
- * Translates a human-readable time reference into a start and end date.
- * NOTE: It returns dates in 'YYYY-MM-DD' format, which is the OData standard
- * for querying date fields, even if FileMaker displays them differently.
- * @param timeReference The string to translate (e.g., "Today", "This Week")
- * @returns An object with startDate and endDate, or null if the reference is invalid.
- */
+// Section: Utility Functions - Helper functions for date/time processing and API formatting
 function getDateRange(timeReference: string): { startDate: string; endDate: string } | null {
-  // Convert the input to lowercase to make it case-insensitive
   const normalizedRef = timeReference.toLowerCase();
   const now = new Date();
 
-  // Switch on the normalized, lowercase reference
   switch (normalizedRef) {
     case 'today':
       return {
@@ -111,15 +88,8 @@ function getDateRange(timeReference: string): { startDate: string; endDate: stri
   }
 }
 
-// NEW: Helper to format time strings for FileMaker OData POST requests
-/**
- * Parses a user-friendly time and formats it for the FileMaker API.
- * @param timeString A string like "5:00 PM", "17:00", or "5pm"
- * @returns A string in HH:mm:ss format, or null if invalid.
- */
 function formatTimeForFileMaker(timeString: string): string | null {
   try {
-    // Attempt to parse various common time formats
     const formats = ['h:mm a', 'h a', 'HH:mm', 'HHmm'];
     let parsedDate: Date | null = null;
     for (const fmt of formats) {
@@ -140,8 +110,18 @@ function formatTimeForFileMaker(timeString: string): string | null {
   }
 }
 
-// Register a resource to describe the customer data schema
-// This helps AI clients understand the structure of customer data returned by tools
+// Section: Server Initialization - Create and configure the MCP server instance
+const server = new McpServer({
+  name: "filemaker-cater-events-server",
+  version: "0.1.0",
+  capabilities: {
+    tools: {},
+    resources: {},
+    prompts: {},
+  },
+});
+
+// Section: Resource Registrations - Define data schemas that AI clients can access
 server.registerResource(
   "customer_schema",
   "mcp://filemaker/cater-events/people-schema",
@@ -168,141 +148,6 @@ server.registerResource(
   }
 );
 
-
-// Register the tool for searching customers
-server.registerTool(
-  "search_customers",
-  {
-    title: "Search CaterEvents Customers",
-    description: "Searches for customer records in the FileMaker 'People' table by name, email, or phone number.",
-    inputSchema: {
-      search_term: z.string().describe("The name, email, or phone to search for."),
-    },
-  },
-  async ({ search_term }) => {
-    // Retrieve credentials from environment variables
-    const { FM_HOST, FM_DATABASE, FM_USERNAME, FM_PASSWORD } = process.env;
-
-    if (!FM_HOST || !FM_DATABASE || !FM_USERNAME || !FM_PASSWORD) {
-      return {
-        isError: true,
-        content: [{ type: "text", text: "Server configuration error: Missing FileMaker credentials in .env file." }],
-      };
-    }
-
-    try {
-      // For OData, single quotes in string literals must be escaped by doubling them.
-      const sanitizedSearchTerm = search_term.replace(/'/g, "''");
-
-      const filterQuery = [
-        `contains("First Name", '${sanitizedSearchTerm}')`,
-        `contains("Last Name", '${sanitizedSearchTerm}')`,
-        `contains("Email 1", '${sanitizedSearchTerm}')`,
-        `contains("Phone 1", '${sanitizedSearchTerm}')`
-      ].join(' or ');
-
-      // Use double quotes around field names as required by FileMaker API
-      // The API requires fields with spaces to be quoted in both $select and $filter
-      const selectQuery = `"First Name","Last Name","Email 1","Phone 1","Client Status"`;
-
-      // Encode spaces to '%20' in query parameters
-      const encodedFilter = filterQuery.replace(/ /g, '%20');
-      const encodedSelect = selectQuery.replace(/ /g, '%20');
-
-      const queryString = `$filter=${encodedFilter}&$select=${encodedSelect}&$top=10`;
-      const apiUrl = `https://${FM_HOST}/fmi/odata/v4/${FM_DATABASE}/People?${queryString}`;
-      
-      console.error(`Executing OData Query: ${apiUrl}`);
-
-      const encodedCredentials = Buffer.from(`${FM_USERNAME}:${FM_PASSWORD}`).toString('base64');
-
-      const response = await fetch(apiUrl, {
-        method: 'GET',
-        headers: {
-          'Authorization': `Basic ${encodedCredentials}`,
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`API request failed with status ${response.status}: ${errorText}`);
-      }
-
-      const data = (await response.json()) as ODataResponse<Person>;
-      
-      if (data.value.length === 0) {
-        return {
-          content: [{ type: "text", text: `No customers found matching "${search_term}".` }],
-        };
-      }
-
-      // Format the results into a human-readable string
-      const formattedResults = data.value.map(person => {
-        return [
-          `Name: ${person["First Name"] || ''} ${person["Last Name"] || ''}`.trim(),
-          `Email: ${person["Email 1"] || 'N/A'}`,
-          `Phone: ${person["Phone 1"] || 'N/A'}`,
-          `Status: ${person["Client Status"] || 'N/A'}`
-        ].join('\n');
-      }).join('\n---\n');
-
-      return {
-        content: [{ type: "text", text: `Found ${data.value.length} matching customer(s):\n\n${formattedResults}` }],
-      };
-
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : "An unknown error occurred.";
-      console.error("Error in search_customers tool:", errorMessage);
-      return {
-        isError: true,
-        content: [{ type: "text", text: `Failed to search for customers. Reason: ${errorMessage}` }],
-      };
-    }
-  }
-);
-
-// Register a prompt to guide AI usage of the customer search tool
-server.registerPrompt(
-  "find_customer",
-  {
-    title: "Find Customer Information",
-    description: "Creates a request to find a customer and summarize their details.",
-    argsSchema: {
-      customer_name: z.string().describe("The name of the customer to look up."),
-    }
-  },
-  ({ customer_name }) => {
-    // Embed the schema resource to give the AI context about the data structure
-    const schemaResource: EmbeddedResource = {
-      type: "resource",
-      resource: {
-        uri: "mcp://filemaker/cater-events/people-schema",
-        // Include a text summary of the resource for AI context
-        text: `FileMaker Customer Record Fields: First Name, Last Name, Email 1, Phone 1, Client Status.`
-      }
-    };
-
-    return {
-      // Structure messages with separate objects for text and resource content
-      messages: [
-        {
-          role: "user",
-          content: {
-            type: "text",
-            text: `Please use the search tool to find a customer named "${customer_name}" and provide a summary of their details based on the attached schema.`,
-          },
-        },
-        {
-          role: "user",
-          content: schemaResource,
-        }
-      ]
-    };
-  }
-);
-
-// Register a resource describing the schedule schema
 server.registerResource(
   "schedule_schema",
   "mcp://filemaker/cater-events/schedule-schema",
@@ -328,14 +173,99 @@ server.registerResource(
   }
 );
 
-// Register the tool for checking schedules
+// Section: Tool Registrations - Define the available tools that AI clients can use
+server.registerTool(
+  "search_customers",
+  {
+    title: "Search CaterEvents Customers",
+    description: "Searches for customer records in the FileMaker 'People' table by name, email, or phone number.",
+    inputSchema: {
+      search_term: z.string().describe("The name, email, or phone to search for."),
+    },
+  },
+  async ({ search_term }) => {
+    const { FM_HOST, FM_DATABASE, FM_USERNAME, FM_PASSWORD } = process.env;
+
+    if (!FM_HOST || !FM_DATABASE || !FM_USERNAME || !FM_PASSWORD) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: "Server configuration error: Missing FileMaker credentials in .env file." }],
+      };
+    }
+
+    try {
+      const sanitizedSearchTerm = search_term.replace(/'/g, "''");
+
+      const filterQuery = [
+        `contains("First Name", '${sanitizedSearchTerm}')`,
+        `contains("Last Name", '${sanitizedSearchTerm}')`,
+        `contains("Email 1", '${sanitizedSearchTerm}')`,
+        `contains("Phone 1", '${sanitizedSearchTerm}')`
+      ].join(' or ');
+
+      const selectQuery = `"First Name","Last Name","Email 1","Phone 1","Client Status"`;
+
+      const encodedFilter = filterQuery.replace(/ /g, '%20');
+      const encodedSelect = selectQuery.replace(/ /g, '%20');
+
+      const queryString = `$filter=${encodedFilter}&$select=${encodedSelect}&$top=10`;
+      const apiUrl = `https://${FM_HOST}/fmi/odata/v4/${FM_DATABASE}/People?${queryString}`;
+
+      console.error(`Executing OData Query: ${apiUrl}`);
+
+      const encodedCredentials = Buffer.from(`${FM_USERNAME}:${FM_PASSWORD}`).toString('base64');
+
+      const response = await fetch(apiUrl, {
+        method: 'GET',
+        headers: {
+          'Authorization': `Basic ${encodedCredentials}`,
+          'Content-Type': 'application/json',
+        },
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`API request failed with status ${response.status}: ${errorText}`);
+      }
+
+      const data = (await response.json()) as ODataResponse<Person>;
+
+      if (data.value.length === 0) {
+        return {
+          content: [{ type: "text", text: `No customers found matching "${search_term}".` }],
+        };
+      }
+
+      const formattedResults = data.value.map(person => {
+        return [
+          `Name: ${person["First Name"] || ''} ${person["Last Name"] || ''}`.trim(),
+          `Email: ${person["Email 1"] || 'N/A'}`,
+          `Phone: ${person["Phone 1"] || 'N/A'}`,
+          `Status: ${person["Client Status"] || 'N/A'}`
+        ].join('\n');
+      }).join('\n---\n');
+
+      return {
+        content: [{ type: "text", text: `Found ${data.value.length} matching customer(s):\n\n${formattedResults}` }],
+      };
+
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : "An unknown error occurred.";
+      console.error("Error in search_customers tool:", errorMessage);
+      return {
+        isError: true,
+        content: [{ type: "text", text: `Failed to search for customers. Reason: ${errorMessage}` }],
+      };
+    }
+  }
+);
+
 server.registerTool(
   "check_schedule",
   {
     title: "Check Schedule",
     description: "Looks up scheduled actions for a given person and time frame. Defaults to 'Today' if no time frame is specified.",
     inputSchema: {
-      // Make time_reference optional with a default value
       time_reference: z.enum(["Today", "Tomorrow", "This Week", "Next Week"])
         .optional()
         .default("Today")
@@ -379,7 +309,7 @@ server.registerTool(
       apiUrl.search = queryString;
 
       console.error(`Executing OData Query: ${apiUrl.href}`);
-      
+
       const encodedCredentials = Buffer.from(`${FM_USERNAME}:${FM_PASSWORD}`).toString('base64');
       const response = await fetch(apiUrl, {
         method: 'GET',
@@ -419,46 +349,6 @@ server.registerTool(
   }
 );
 
-// Register a prompt to guide AI usage of the schedule check tool
-server.registerPrompt(
-  "summarize_schedule",
-  {
-    title: "Summarize Schedule",
-    description: "Creates a request to find and summarize a person's schedule.",
-    argsSchema: {
-      time_reference: z.enum(["Today", "Tomorrow", "This Week", "Next Week"]),
-      person_name: z.string().optional(),
-    }
-  },
-  ({ time_reference, person_name }) => {
-    const schemaResource: EmbeddedResource = {
-      type: "resource",
-      resource: {
-        uri: "mcp://filemaker/cater-events/schedule-schema",
-        // Include a text summary of the resource
-        text: "Schema for a schedule record: Who's Action, Action Description, Action Date, What To Do."
-      }
-    };
-    const personText = person_name ? ` for ${person_name}` : '';
-    return {
-      messages: [
-        {
-          role: "user",
-          content: {
-            type: "text",
-            text: `Please use the check_schedule tool to find the schedule ${time_reference.toLowerCase()}${personText} and provide a summary based on the attached schema.`,
-          },
-        },
-        {
-          role: "user",
-          content: schemaResource
-        }
-      ]
-    };
-  }
-);
-
-// NEW: Tool to find an exact client match for creating appointments.
 server.registerTool(
   "find_exact_client",
   {
@@ -472,39 +362,38 @@ server.registerTool(
     },
   },
   async (args) => {
-    // Omit fields that are not provided from args
     const providedArgs = Object.fromEntries(Object.entries(args).filter(([_, v]) => v != null));
 
     const { FM_HOST, FM_DATABASE, FM_USERNAME, FM_PASSWORD } = process.env;
     if (!FM_HOST || !FM_DATABASE || !FM_USERNAME || !FM_PASSWORD) {
         return { isError: true, content: [{ type: "text", text: "Server configuration error" }] };
     }
-    
+
     if (!providedArgs["Email 1"] && !providedArgs["Phone 1"]) {
         return { isError: true, content: [{ type: "text", text: "Error: You must provide either an email or a phone number to find an exact match." }] };
     }
-    
+
     try {
         const nameFilter = `tolower("First Name") eq tolower('${providedArgs["First Name"]?.replace(/'/g, "''")}') and tolower("Last Name") eq tolower('${providedArgs["Last Name"]?.replace(/'/g, "''")}')`;
-        
+
         let contactFilter = '';
         if (providedArgs["Email 1"]) {
             contactFilter = `tolower("Email 1") eq tolower('${providedArgs["Email 1"]?.replace(/'/g, "''")}')`;
         } else if (providedArgs["Phone 1"]) {
             contactFilter = `tolower("Phone 1") eq tolower('${providedArgs["Phone 1"]?.replace(/'/g, "''")}')`;
         }
-        
+
         const filterQuery = `(${nameFilter}) and (${contactFilter})`;
         const selectQuery = `"Client ID"`;
-        
+
         const encodedFilter = filterQuery.replace(/ /g, '%20');
         const encodedSelect = selectQuery.replace(/ /g, '%20');
-        
+
         const queryString = `$filter=${encodedFilter}&$select=${encodedSelect}&$top=1`;
         const apiUrl = new URL(`https://${FM_HOST}`);
         apiUrl.pathname = `/fmi/odata/v4/${FM_DATABASE}/People`;
         apiUrl.search = queryString;
-        
+
         const encodedCredentials = Buffer.from(`${FM_USERNAME}:${FM_PASSWORD}`).toString('base64');
         const response = await fetch(apiUrl, {
             method: 'GET',
@@ -528,7 +417,6 @@ server.registerTool(
   }
 );
 
-// NEW: Tool to create a new client record.
 server.registerTool(
   "create_client",
   {
@@ -542,21 +430,20 @@ server.registerTool(
     },
   },
   async (args) => {
-    // Omit fields that are not provided from args
     const providedArgs = Object.fromEntries(Object.entries(args).filter(([_, v]) => v != null));
 
     const { FM_HOST, FM_DATABASE, FM_USERNAME, FM_PASSWORD } = process.env;
     if (!FM_HOST || !FM_DATABASE || !FM_USERNAME || !FM_PASSWORD) {
         return { isError: true, content: [{ type: "text", text: "Server configuration error" }] };
     }
-    
+
     try {
         const apiUrl = `https://${FM_HOST}/fmi/odata/v4/${FM_DATABASE}/People`;
         const body = {
             ...providedArgs,
-            "Client Status": "Came for Appt", // Explicitly set status, overriding default
+            "Client Status": "Came for Appt",
         };
-        
+
         const encodedCredentials = Buffer.from(`${FM_USERNAME}:${FM_PASSWORD}`).toString('base64');
         const response = await fetch(apiUrl, {
             method: 'POST',
@@ -584,7 +471,6 @@ server.registerTool(
   }
 );
 
-// NEW: Tool to create a new event record.
 server.registerTool(
   "create_event",
   {
@@ -599,14 +485,13 @@ server.registerTool(
     },
   },
   async (args) => {
-    // Omit fields that are not provided from args
     const providedArgs = Object.fromEntries(Object.entries(args).filter(([_, v]) => v != null));
-    
+
     const { FM_HOST, FM_DATABASE, FM_USERNAME, FM_PASSWORD } = process.env;
     if (!FM_HOST || !FM_DATABASE || !FM_USERNAME || !FM_PASSWORD) {
         return { isError: true, content: [{ type: "text", text: "Server configuration error" }] };
     }
-    
+
     try {
         const startTime = formatTimeForFileMaker(providedArgs["Start Time"] as string);
         const endTime = formatTimeForFileMaker(providedArgs["End Time"] as string);
@@ -633,7 +518,7 @@ server.registerTool(
           const errorText = await response.text();
           throw new Error(`API request failed with status ${response.status}: ${errorText}`);
         }
-        
+
         return { content: [{ type: "text", text: `Successfully created new event for ClientID ${providedArgs["Client ID"]}.` }] };
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : "An unknown error occurred.";
@@ -642,7 +527,6 @@ server.registerTool(
   }
 );
 
-// NEW: Tool to create a new appointment record.
 server.registerTool(
   "create_appointment",
   {
@@ -659,7 +543,7 @@ server.registerTool(
     if (!FM_HOST || !FM_DATABASE || !FM_USERNAME || !FM_PASSWORD) {
         return { isError: true, content: [{ type: "text", text: "Server configuration error" }] };
     }
-    
+
     try {
         const startTime = formatTimeForFileMaker(args["Start Time"]);
         if (!startTime) {
@@ -682,12 +566,12 @@ server.registerTool(
             headers: { 'Authorization': `Basic ${encodedCredentials}`, 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
         });
-        
+
         if (!response.ok) {
           const errorText = await response.text();
           throw new Error(`API request failed with status ${response.status}: ${errorText}`);
         }
-        
+
         return { content: [{ type: "text", text: "Successfully created the final appointment record." }] };
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : "An unknown error occurred.";
@@ -696,7 +580,80 @@ server.registerTool(
   }
 );
 
-// NEW: Orchestrator prompt for the full appointment booking workflow.
+// Section: Prompt Registrations - Define conversation prompts that guide AI usage of tools
+server.registerPrompt(
+  "find_customer",
+  {
+    title: "Find Customer Information",
+    description: "Creates a request to find a customer and summarize their details.",
+    argsSchema: {
+      customer_name: z.string().describe("The name of the customer to look up."),
+    }
+  },
+  ({ customer_name }) => {
+    const schemaResource: EmbeddedResource = {
+      type: "resource",
+      resource: {
+        uri: "mcp://filemaker/cater-events/people-schema",
+        text: `FileMaker Customer Record Fields: First Name, Last Name, Email 1, Phone 1, Client Status.`
+      }
+    };
+
+    return {
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text: `Please use the search tool to find a customer named "${customer_name}" and provide a summary of their details based on the attached schema.`,
+          },
+        },
+        {
+          role: "user",
+          content: schemaResource,
+        }
+      ]
+    };
+  }
+);
+
+server.registerPrompt(
+  "summarize_schedule",
+  {
+    title: "Summarize Schedule",
+    description: "Creates a request to find and summarize a person's schedule.",
+    argsSchema: {
+      time_reference: z.enum(["Today", "Tomorrow", "This Week", "Next Week"]),
+      person_name: z.string().optional(),
+    }
+  },
+  ({ time_reference, person_name }) => {
+    const schemaResource: EmbeddedResource = {
+      type: "resource",
+      resource: {
+        uri: "mcp://filemaker/cater-events/schedule-schema",
+        text: "Schema for a schedule record: Who's Action, Action Description, Action Date, What To Do."
+      }
+    };
+    const personText = person_name ? ` for ${person_name}` : '';
+    return {
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text: `Please use the check_schedule tool to find the schedule ${time_reference.toLowerCase()}${personText} and provide a summary based on the attached schema.`,
+          },
+        },
+        {
+          role: "user",
+          content: schemaResource
+        }
+      ]
+    };
+  }
+);
+
 server.registerPrompt(
   "schedule_full_appointment",
   {
@@ -722,13 +679,13 @@ server.registerPrompt(
           content: {
             type: "text",
             text: `Understood. I will now book the appointment for ${clientName}.
-            
+
             My plan is as follows:
             1. Search for an existing client named ${clientName} with the provided contact details.
             2. If no exact match is found, create a new client record.
             3. Use the Client ID to create the event for ${args["Date of Event"]}.
             4. Create the final appointment record in the schedule.
-            
+
             I will now begin executing this plan by calling the necessary tools.`
           }
         },
@@ -737,14 +694,13 @@ server.registerPrompt(
   }
 );
 
-// This is our main function that runs the server
+// Section: Main Execution - Start the MCP server and handle any startup errors
 async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error("FileMaker CaterEvents MCP Server is running on stdio...");
 }
 
-// Run the main function and handle any fatal errors
 main().catch((error) => {
   console.error("Fatal error in main():", error);
   process.exit(1);

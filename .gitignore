@@ -12,3 +12,7 @@ build/
 
 # Log files
 *.log
+
+# cline settings
+.clinerules/
+memory-bank/
