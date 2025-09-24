@@ -16,3 +16,4 @@ build/
 # cline settings
 .clinerules/
 memory-bank/
+.clineignore

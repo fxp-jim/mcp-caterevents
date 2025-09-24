@@ -90,10 +90,13 @@ function getDateRange(timeReference: string): { startDate: string; endDate: stri
 
 function formatTimeForFileMaker(timeString: string): string | null {
   try {
-    const formats = ['h:mm a', 'h a', 'HH:mm', 'HHmm'];
+    // Preprocessing: Add space before AM/PM if missing (e.g., "10AM" → "10 AM")
+    const processedTimeString = timeString.replace(/(\d+)([APMapm]{2,})/i, '$1 $2');
+
+    const formats = ['h:mm a', 'h a', 'ha', 'HH:mm', 'Hmm', 'H:mm', 'H'];
     let parsedDate: Date | null = null;
     for (const fmt of formats) {
-      const dt = parse(timeString, fmt, new Date());
+      const dt = parse(processedTimeString, fmt, new Date());
       if (!isNaN(dt.getTime())) {
         parsedDate = dt;
         break;
@@ -530,12 +533,12 @@ server.registerTool(
 server.registerTool(
   "create_appointment",
   {
-    title: "Create Appointment",
-    description: "Creates a new appointment record in the NextAction table.",
+    title: "Create Appointment Record (Advanced Use Only)",
+    description: "Creates appointment in NextAction table. WARNING: Only use after event is created. For new bookings, use schedule_full_appointment instead.",
     inputSchema: {
       "Client ID": z.number(),
       "Date of Event": z.string().describe("Format: YYYY-MM-DD"),
-      "Start Time": z.string().describe("Format: h:mm a (e.g., 5:00 PM)"),
+      "Start Time": z.string().describe("Format: h:mm a (e.g., 5:00 PM), '5PM', '10 AM'"),
     },
   },
   async (args) => {
@@ -657,16 +660,16 @@ server.registerPrompt(
 server.registerPrompt(
   "schedule_full_appointment",
   {
-    title: "Schedule a Full Appointment",
-    description: "Gathers all necessary information to create a client, event, and appointment.",
+    title: "Schedule a Full Appointment (RECOMMENDED for booking)",
+    description: "Complete appointment booking workflow: creates client, event, and appointment. Use this for all appointment bookings.",
     argsSchema: {
       "First Name": z.string(),
       "Last Name": z.string(),
       "Email 1": z.string().optional(),
       "Phone 1": z.string().optional(),
       "Date of Event": z.string().describe("The date of the event in YYYY-MM-DD format."),
-      "Start Time": z.string().describe("The start time, e.g., '5:00 PM'"),
-      "End Time": z.string().describe("The end time, e.g., '6:30 PM'"),
+      "Start Time": z.string().describe("The start time, e.g., '5:00 PM', '5PM', '10 AM'"),
+      "End Time": z.string().describe("The end time, e.g., '6:30 PM', '630PM', '11 AM'"),
       "Rate 1 Number of Guests": z.string().optional(),
     },
   },
@@ -678,15 +681,14 @@ server.registerPrompt(
           role: "assistant",
           content: {
             type: "text",
-            text: `Understood. I will now book the appointment for ${clientName}.
+            text: `I MUST execute the complete appointment booking workflow for ${clientName}. Do NOT just describe the plan - I MUST call the actual tools in this exact sequence:
 
-            My plan is as follows:
-            1. Search for an existing client named ${clientName} with the provided contact details.
-            2. If no exact match is found, create a new client record.
-            3. Use the Client ID to create the event for ${args["Date of Event"]}.
-            4. Create the final appointment record in the schedule.
+            1. Call find_exact_client with First Name: "${args["First Name"]}", Last Name: "${args["Last Name"]}", Email: "${args["Email 1"] || ''}", Phone: "${args["Phone 1"] || ''}"
+            2. If no client found, call create_client with the same details
+            3. Call create_event with the Client ID, Date: "${args["Date of Event"]}", Start Time: "${args["Start Time"]}", End Time: "${args["End Time"]}", Guests: "${args["Rate 1 Number of Guests"] || ''}"
+            4. Call create_appointment with the same Client ID, Date, and Start Time
 
-            I will now begin executing this plan by calling the necessary tools.`
+            Execute these tools immediately. Do not ask for permission or additional information.`
           }
         },
       ]
