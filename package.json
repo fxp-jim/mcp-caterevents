@@ -4,7 +4,9 @@
   "main": "index.js",
   "type": "module",
   "scripts": {
-    "build": "tsc"
+    "build": "tsc",
+    "build:claude-desktop": "npm run build && npm run package:claude-desktop",
+    "package:claude-desktop": "node scripts/create-claude-extension.js"
   },
   "keywords": [],
   "author": "",

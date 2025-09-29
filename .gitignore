@@ -14,6 +14,9 @@ build/
 *.log
 
 # cline settings
-.clinerules/
+.clinerules
 memory-bank/
 .clineignore
+
+# Claude Desktop Extension
+claude-desktop-extension/
