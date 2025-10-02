@@ -660,8 +660,8 @@ server.registerPrompt(
 server.registerPrompt(
   "schedule_full_appointment",
   {
-    title: "Schedule a Full Appointment (RECOMMENDED for booking)",
-    description: "Complete appointment booking workflow: creates client, event, and appointment. Use this for all appointment bookings.",
+    title: "Schedule a Full Appointment",
+    description: "Complete appointment booking workflow: creates client, event, and appointment.",
     argsSchema: {
       "First Name": z.string(),
       "Last Name": z.string(),

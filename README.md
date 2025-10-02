@@ -10,6 +10,10 @@ This is a Model Context Protocol (MCP) server that provides integration with Fil
 - **Event Creation**: Create new event records in the CaterEvents table with date, time, location, and guest information
 - **Appointment Scheduling**: Create appointment records linked to clients and events with complete booking workflow
 
+## Research & Analysis
+
+This project includes research on LLM behavior with MCP tools, revealing autonomous tool discovery capabilities that go beyond the current MCP specification. See [docs/research/llm-prompt-handling-findings.md](docs/research/llm-prompt-handling-findings.md) for detailed findings on how different LLM models interact with MCP servers.
+
 ## Quick Start - Claude Desktop Extension
 
 ### Build and Install Extension

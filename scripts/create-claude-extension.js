@@ -214,6 +214,8 @@ function adaptCodeForClaudeDesktop(code) {
   code = code.replace(/(\w+): Date/g, '$1');
   // Remove array type annotations - more specific pattern
   code = code.replace(/const (\w+): string\[\] =/g, 'const $1 =');
+  // Also handle any remaining [] that might be left behind
+  code = code.replace(/const (\w+)\[\] =/g, 'const $1 =');
   // Don't remove Zod schema type annotations in inputSchema
   // Remove other type annotations
   code = code.replace(/\|\| null/g, ''); // Remove | null from return types
